@@ -36,7 +36,7 @@ def ch6_drawings(fig_paths):
                     )
         return (r'\begin{figure}[H]' + '\n'
                 r'\centering' + '\n'
-                r'\fbox{\parbox{0.97\textwidth}{' + '\n'
+                r'\fbox{\parbox{0.93\textwidth}{' + '\n'
                 r'\textit{[ PLACEHOLDER: ' + ' ' + title + r' ]}' + '\n'
                 r'}}' + '\n'
                 r'\caption{' + title + '}\n'

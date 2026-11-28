@@ -22,6 +22,15 @@ def _tex(value):
                     ('~', r'\textasciitilde{}'), ('^', r'\^{}')]:
         s = s.replace(ch, esc)
     s = s.replace(':', r':\allowbreak{}')
+    # Non-ASCII glyphs that pdflatex cannot typeset directly (after escaping,
+    # so the math/command markup below is not itself escaped).
+    for uni, tex in [('≤', r'$\leq$'), ('≥', r'$\geq$'), ('±', r'$\pm$'),
+                     ('°', r'\textdegree{}'), ('²', r'\textsuperscript{2}'),
+                     ('³', r'\textsuperscript{3}'), ('µ', r'$\mu$'),
+                     ('φ', r'$\varphi$'), ('σ', r'$\sigma$'), ('τ', r'$\tau$'),
+                     ('Δ', r'$\Delta$'), ('–', '--'), ('—', '---'),
+                     ('→', r'$\rightarrow$')]:
+        s = s.replace(uni, tex)
     return s
 
 
@@ -86,7 +95,7 @@ def _fig_or_placeholder(path, caption, width=r'0.9\textwidth'):
                 r'\end{figure}')
     return (r'\begin{figure}[H]' + '\n'
             r'\centering' + '\n'
-            r'\fbox{\parbox{0.97\textwidth}{' + '\n'
+            r'\fbox{\parbox{0.93\textwidth}{' + '\n'
             r'\textit{[ PLACEHOLDER: ' + caption + r' ]}' + '\n'
             r'}}' + '\n'
             r'\caption*{' + caption + '}\n'
@@ -108,8 +117,8 @@ def _fig_embed(path, caption, width=r'\textwidth', height=None):
                 r'\vspace{-0.5em}' + '\n'
                 r'\end{figure}')
     # fbox placeholder — matches template exactly
-    return (r'\noindent\fbox{\parbox{0.97\textwidth}{' + '\n'
+    return (r'\noindent\fbox{\parbox{0.93\textwidth}{' + '\n'
             r'\textit{[ PLACEHOLDER: ' + caption + r' ]}' + '\n'
-            r'}}')
+            r'}}\par\vspace{\TableGap}')   # \par: consecutive boxes must not share a line
 
 

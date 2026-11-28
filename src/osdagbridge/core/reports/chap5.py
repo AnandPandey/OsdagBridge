@@ -141,6 +141,8 @@ from osdagbridge.core.utils.common import (
     KEY_UTIL_SHEAR
 )
 
+from osdagbridge.core.reports.charts import generate_ur_charts
+from osdagbridge.core.reports.latex_tables import figure as latex_figure
 from osdagbridge.core.reports.report_utils import _tex, _render_value, get_girder_entries
 
 if TYPE_CHECKING:
@@ -1065,6 +1067,65 @@ Fatigue Shear Resistance, $Q_r$ & IRC 22 Table 8 ($\phi d$, $N_{sc}$) & """
     ]
     t522_content = "\n".join(_t522)
 
+    # ── Section 5.5: Utilization-ratio charts (generated at report time) ──────
+    def _ur_or_none(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    _girder_ur = [(g, _ur_or_none(gd.get("max_dcr"))) for g, gd in _pg_522.items()
+                  if not str(g).startswith("EB")]
+    _girder_ur.sort(key=lambda x: (len(x[0]), x[0]))
+
+    _dd = bridge.output_dict.get("deck_design_results", {}) or {}
+    _deck_ur = [("Sagging\nflexure", _ur_or_none(_dd.get("ur_bot_uls"))),
+                ("Hogging\nflexure", _ur_or_none(_dd.get("ur_top_uls"))),
+                ("One-way\nshear", _ur_or_none(_dd.get("ur_bot_shear"))),
+                ("Punching\nshear", _ur_or_none(_dd.get("ur_bot_punch"))),
+                ("Crack\nwidth", _ur_or_none(_dd.get("ur_bot_crack")))]
+    if _dk_oh:
+        _deck_ur.insert(2, ("Cantilever\noverhang", _ur_or_none(_dd.get("ur_oh_uls"))))
+
+    def _member_urs(prefix):
+        rows = []
+        for _pair in _cb_pairs_522:
+            for _mem, _lab in (("diagonal", "diag."), ("chord", "chord")):
+                _vals = [_ur_or_none(bridge.get_cb_efficiency(_pair, _mem, ft))
+                         for ft in ("tension", "compression")]
+                _vals = [v for v in _vals if v is not None]
+                if _vals:
+                    rows.append((f"{prefix}{_pair}\n{_lab}", max(_vals)))
+        return rows
+
+    _cb_ur = _member_urs("")
+    # End diaphragms follow the same bracing design results (see Table 5.22).
+    _ed_ur = _member_urs("ED ") if _ed_is_cb else []
+
+    _ur_groups = {
+        "Steel Plate Girders": _girder_ur,
+        "Concrete Deck Slab": _deck_ur,
+        "Cross Bracing": _cb_ur,
+        "End Diaphragms": _ed_ur,
+    }
+    import os as _os, tempfile as _tf
+    _chart_dir = getattr(bridge, "chart_dir", None) or _tf.mkdtemp(prefix="osdag_charts_")
+    _ur_paths = generate_ur_charts(_ur_groups, _chart_dir)
+    _rel = getattr(bridge, "chart_rel_dir", None)
+
+    _ur_fig_tex = []
+    for _i, (_title, _items) in enumerate(_ur_groups.items()):
+        _pth = _ur_paths.get(_title)
+        if _pth:
+            _pth_tex = (_rel + "/" + _os.path.basename(_pth)) if _rel else _pth
+            _ur_fig_tex.append(latex_figure(
+                _pth_tex, f"Utilization Ratio (Demand / Capacity) --- {_title}. "
+                          f"Red dashed line: UR = 1.0 limit.", label=f"fig:ur-{_i}"))
+        else:
+            _ur_fig_tex.append(r"\noindent\textit{No utilization data available for " + _title
+                               + r" (design not available for the selected configuration).}\par")
+    ur_figs_content = "\n\n".join(_ur_fig_tex)
+
     return r"""
 \chapter{Design Checks}
 
@@ -1501,5 +1562,11 @@ End diaphragms at the supports transfer transverse loads to the bearings, restra
 \end{longtable}
 \noindent\textit{Note: UR = Demand / Capacity. All values $\leq 1.0$ indicate passing checks. The governing check for each component is highlighted in the individual design check sections above.}
 
+\KeepWithFigure
+\subsection*{Utilization Ratio Charts}
+\noindent The charts below plot the utilization ratio (UR = Demand / Capacity) of every primary element.
+Bars above the red dashed UR\,=\,1.0 line indicate a failing check.
+
+""" + ur_figs_content + r"""
 """
 

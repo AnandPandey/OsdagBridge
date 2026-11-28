@@ -4,7 +4,10 @@
 # =============================================================================
 
 from osdagbridge.core.utils.common import (
+    KEY_BL_IRC_CLASS_SV,
     KEY_CB_LOAD,
+    KEY_FOOTPATH,
+    KEY_LL_ECCENTRICITY,
     KEY_LL_CUSTOM_VEHICLES,
     KEY_LL_FOOTPATH_PRESSURE_MODE,
     KEY_LL_FOOTPATH_PRESSURE_VALUE,
@@ -54,6 +57,8 @@ from osdagbridge.core.utils.common import (
 )
 
 from osdagbridge.core.reports.report_utils import _tex, _render_value
+from osdagbridge.core.reports.latex_tables import longtable, param_table, group_row
+from osdagbridge.core.reports.styles import column_spec
 
 def ch3_loads(input_dict):
     # Live load vehicle names mapping
@@ -218,6 +223,124 @@ def ch3_loads(input_dict):
     except Exception:
         pass
 
+    # ── Live loads: vehicles (UI selection) and footpath as SEPARATE tables ──────
+    # Nominal gross load of each IRC train (kN).  Class A / 70R / SV come
+    # straight from IRC6_2017; AA and 70R-bogie use the IRC 6 Cl. 204 nominal
+    # values (AA wheeled 40 t, AA tracked 70 t, 70R bogie 40 t).
+    _G = 9.81
+
+    def _total_kN(vkey):
+        try:
+            if vkey == "class_a":
+                return sum(IRC6_2017.cl_204_1_ClassA_vehicle()["wheel_loads"]) / 1000.0  # N -> kN
+            if vkey == "70r_wheeled":
+                return sum(IRC6_2017.cl_204_1_Class70R_vehicle_wheel()["wheel_loads"]) / 1000.0
+            if vkey == "70r_tracked":
+                d = IRC6_2017.cl_204_1_Class70R_vehicle_track()
+                x = d["x"]
+                return 2 * d["wheel_loads_udl"] * (x[1] - x[0]) / 1000.0
+            if vkey == "class_sv":
+                return IRC6_2017.cl_204_5_1_special_vehicle()["total_load_kN"]
+            if vkey == "fatigue":
+                return sum(IRC6_2017.cl_204_6_fatigue_load()["wheel_loads"]) / 1000.0
+        except Exception:
+            pass
+        return {"aa_wheeled": 40 * _G, "aa_tracked": 70 * _G, "70r_bogie": 40 * _G,
+                "fatigue": 40 * _G}.get(vkey)
+
+    def _im_str(vkey):
+        try:
+            span_m = float(input_dict.get(KEY_SPAN))
+            if vkey == "class_a":
+                return f"{1.0 + IRC6_2017.cl_208_2_impact_factor(span_m):.3f}"
+            if vkey in ("class_sv", "fatigue"):
+                return "1.000"
+            return f"{1.0 + IRC6_2017.cl_208_3_impact_factor(span_m):.3f}"
+        except Exception:
+            return "N/A"
+
+    _ecc = input_dict.get(KEY_LL_ECCENTRICITY)
+    _ecc_str = f"{float(_ecc):.2f}" if _ecc not in (None, "") else "1.20"
+    _sv_braking = bool(input_dict.get(KEY_BL_IRC_CLASS_SV))
+
+    # (UI key, display name, braking considered?)
+    _VEH = [
+        (KEY_LL_IRC_CLASS_A, "class_a", "Class A", True),
+        (KEY_LL_IRC_70R_WHEELED, "70r_wheeled", "Class 70R (Wheeled)", True),
+        (KEY_LL_IRC_70R_TRACKED, "70r_tracked", "Class 70R (Tracked)", True),
+        (KEY_LL_IRC_70R_BOGIE, "70r_bogie", "Class 70R (Bogie)", True),
+        (KEY_LL_IRC_AA_WHEELED, "aa_wheeled", "Class AA (Wheeled)", True),
+        (KEY_LL_IRC_AA_TRACKED, "aa_tracked", "Class AA (Tracked)", True),
+        (KEY_LL_IRC_CLASS_SV, "class_sv", "Class SV (Special Vehicle)", _sv_braking),
+        (KEY_LL_IRC_CLASS_FATIGUE, "fatigue", "Class Fatigue", False),
+    ]
+    _veh_rows = []
+    for _k, _vk, _name, _brk in _VEH:
+        if not input_dict.get(_k):
+            continue
+        _tot = _total_kN(_vk)
+        _tot_s = f"{_tot:.1f}" if _tot else "N/A"
+        if _brk and _tot:
+            _bv, _be, _bc = f"{0.20 * _tot:.1f}", _ecc_str, "Yes"
+        else:
+            _bv, _be, _bc = "--", "--", "No"
+        _veh_rows.append([_name, _tot_s, _im_str(_vk), _bc, _bv, _be])
+    for _c in (input_dict.get(KEY_LL_CUSTOM_VEHICLES) or []):
+        _nm = _c.get("name") if isinstance(_c, dict) else str(_c)
+        if _nm:
+            _veh_rows.append([_tex(_nm), "N/A", "N/A", "No", "--", "--"])
+    if not _veh_rows:
+        _veh_rows.append(["None selected", "--", "--", "--", "--", "--"])
+
+    _VEH_SPEC = column_spec([("L", 0.25), ("C", 0.13), ("C", 0.12), ("C", 0.16), ("C", 0.15), ("C", 0.19)])
+    _bf = lambda t: r"\textbf{" + t + "}"
+    # two-row header: "Braking Load" spans the last three columns
+    # Header labels are split across the two header rows (no multirow -> nothing clipped)
+    _hdr1 = [_bf("Vehicle"), _bf("Total Load"), _bf("Impact"),
+             r"\multicolumn{3}{c|}{" + _bf("Braking Load") + "}"]
+    _hdr2 = ["", _bf("(kN)"), _bf("Factor"), _bf("Considered?"), _bf("Value (kN)"),
+             _bf("Eccentricity (m)")]
+    _veh_header = [(_hdr1, r"\cline{4-6}"), _hdr2]
+    live_vehicle_table = longtable("Live Loads (LL) --- Vehicular Loading", _veh_header, _veh_rows,
+                                   _VEH_SPEC, label="tab:ll-vehicle", header_hlines=False)
+    live_other_table = param_table(
+        "Live Loads (LL) --- Other Vehicular Effects",
+        [["Vehicles Considered", _tex(", ".join(vehicles) if vehicles else "None")],
+         ["Braking Force Location (IRC 6 Cl. 211.3)",
+          r"Horizontal, along span, at " + _ecc_str + r" m above top of deck"],
+         ["Braking Load Rule (IRC 6 Cl. 211.2)",
+          r"20\% of first train $+$ 10\% of succeeding trains (lanes 1--2); $+$ 5\% per additional lane"],
+         ["Centrifugal Force (IRC 6 Cl. 212)",
+          r"Not applicable --- straight bridge alignment (no curvature)"]])
+
+    _fp_mode = str(fp_mode).strip()
+    _fp_present = str(input_dict.get(KEY_FOOTPATH, "")).strip().lower() not in ("", "none", "no", "nil")
+    _fp_w = input_dict.get("typical_section.footpath_width")
+    _fp_n = input_dict.get("typical_section.no_of_footpaths")
+    try:
+        _fp_p = float(fp_value) if (fp_value not in (None, "") and
+                                    _fp_mode.lower() not in ("as per irc 6", "as per irc6", "automatic")) \
+            else IRC6_2017.cl_206_1_footway_load()
+    except Exception:
+        _fp_p = None
+    if _fp_present and _fp_p is not None:
+        try:
+            _fp_line = f"{_fp_p * float(_fp_w) * int(_fp_n):.2f} kN/m"
+        except Exception:
+            _fp_line = "N/A"
+        _fp_rows = [
+            ["Footpath Provided", _tex(str(input_dict.get(KEY_FOOTPATH)))],
+            ["Number of Footpaths", _render_value(input_dict, "typical_section.no_of_footpaths")],
+            ["Footpath Width", _render_value(input_dict, "typical_section.footpath_width", " m")],
+            ["Pressure Basis", _tex(_fp_mode or "As per IRC 6") + (r" (IRC 6 Cl.~206.1)" if "irc" in _fp_mode.lower() else "")],
+            ["Footpath Live Load Intensity", f"{_fp_p:.3f} kN/m\\textsuperscript{{2}}"],
+            ["Total Footpath Line Load (all footpaths)", _fp_line],
+        ]
+    else:
+        _fp_rows = [["Footpath Provided", "No footpath --- footpath live load not applicable"]]
+    live_footpath_table = param_table("Live Loads (LL) --- Footpath Loading", _fp_rows,
+                                      label="tab:ll-footpath")
+
     # --- Table 3.7: Load Combinations (dynamically generated from IRC 6) ---
     _LOAD_LABEL_MAP = {
         'dead_load':         'DL',
@@ -300,20 +423,14 @@ This section summarizes all loads applied to the bridge and the load combination
 \end{longtable}
 
 \vspace{1em}
-\begin{longtable}{|L{5.5cm}|p{10.0cm}|}
-\caption{\textbf{Live Loads (LL)}}
-\hline
-\textbf{parameter} & \textbf{value} \\
-\hline
-\textnormal{Vehicles Considered} & """ + _tex(vehicles_str) + r""" \\[6pt]
-\hline
-\textnormal{Impact Factor (IRC 6)} & """ + _tex(impact_factor_str) + r""" \\[6pt]
-\hline
-\textnormal{Braking Load (IRC 6)} & """ + _tex(braking_force_str) + r""" \\[6pt]
-\hline
-\textnormal{Footpath Live Load (if applicable)} & """ + (_render_value(input_dict, KEY_LL_FOOTPATH_PRESSURE_VALUE, ' kN/m\\textsuperscript{2}')) + r""" \\[6pt]
-\hline
-\end{longtable}
+""" + live_vehicle_table + r"""
+\TableNote{Note: Vehicles are those selected under Additional Inputs $\rightarrow$ Loading $\rightarrow$ Live Load. Total load is the gross train load; impact factor is applied as $(1+IM)$ per IRC 6 Cl.~208; braking value $=0.20\times$ total load of the first train.}
+
+\vspace{\TableGap}
+""" + live_other_table + r"""
+
+\vspace{\TableGap}
+""" + live_footpath_table + r"""
 
 \vspace{1em}
 \begin{longtable}{|L{5.5cm}|p{10.0cm}|}
